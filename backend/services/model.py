@@ -5,14 +5,6 @@ from typing import Dict, Any, List, Optional
 from pathlib import Path
 from backend.config import settings
 
-# Feature order the XGBoost model was trained on (see scripts/train_model.py) —
-# must match exactly for inference to be valid.
-_XGB_FEATURE_ORDER = [
-    "base_pm25", "temperature", "humidity",
-    "wind_speed", "wind_direction", "report_count", "satellite_aod"
-]
-
-
 class SpikePredictor:
     def __init__(self):
         self.model_path = settings.MODEL_PATH
@@ -33,6 +25,8 @@ class SpikePredictor:
             import xgboost as xgb
             loaded = xgb.XGBRegressor()
             loaded.load_model(str(self.model_path))
+            if loaded.get_booster().attr("target") != "observed_pm25_12h":
+                return
             self.model = loaded
         except Exception as e:
             # Missing xgboost package, corrupt/incompatible model file, etc.
@@ -51,16 +45,9 @@ class SpikePredictor:
             return None
         try:
             import pandas as pd
-            X = pd.DataFrame([{
-                "base_pm25": base_pm25,
-                "temperature": temperature,
-                "humidity": humidity,
-                "wind_speed": wind_speed,
-                "wind_direction": wind_direction,
-                "report_count": report_count,
-                "satellite_aod": satellite_aod
-            }])[_XGB_FEATURE_ORDER]
-            return float(self.model.predict(X)[0])
+            X = pd.DataFrame([{"base_pm25": base_pm25, "temperature": temperature}])
+            # Existing risk engine uses a PM2.5 x 2.1 proxy, not regulatory AQI.
+            return max(0.0, float(self.model.predict(X)[0])) * 2.1
         except Exception as e:
             print(f"[model.py] XGBoost inference failed, using physics-grounded fallback: {e}")
             return None
@@ -201,7 +188,7 @@ class SpikePredictor:
                     "XGBoost-Corrected Physics-Grounded Atmospheric Risk Predictor"
                     if used_xgboost else
                     "Physics-Grounded Atmospheric Risk Predictor (XGBoost model not loaded — "
-                    "run scripts/train_model.py to enable it)"
+                    "install a locally validated model to enable it)"
                 ),
                 "training_dataset": "Multi-City Historical AQI & Meteorological Corpus",
                 "xgboost_active": used_xgboost,

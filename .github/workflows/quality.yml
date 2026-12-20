@@ -1,0 +1,21 @@
+name: Quality checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install numpy pandas xgboost
+      - run: python3 -m unittest discover -s quality -v
+      - run: python3 scripts/get_observations.py
+      - run: python3 scripts/train_model.py observations.csv --source UCI-381-Beijing
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forecast-run
+          path: runs/
+          retention-days: 14

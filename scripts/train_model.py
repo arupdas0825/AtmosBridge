@@ -1,85 +1,88 @@
-import os
-import sys
+"""Forecast measured PM2.5 twelve hours ahead from hourly observations."""
+import argparse
+import hashlib
+import json
+import platform
+import time
+from pathlib import Path
+from datetime import datetime, timezone
+
 import numpy as np
 import pandas as pd
-from pathlib import Path
+import xgboost as xgb
 
-# Ensure project root is in sys.path
-BASE_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(BASE_DIR))
+FEATURES = ["base_pm25", "temperature"]
 
-from backend.config import settings
 
-def train_and_export_model():
-    print("Training AtmosBridge XGBoost Atmospheric Spike Regressor...")
-    
-    models_dir = settings.BASE_DIR / "models"
-    models_dir.mkdir(parents=True, exist_ok=True)
-    model_output_path = settings.MODEL_PATH
+def prepare(raw):
+    frame = raw.rename(columns={"pm2.5": "base_pm25", "TEMP": "temperature"}).copy()
+    frame.index = pd.to_datetime(frame[["year", "month", "day", "hour"]])
+    if not frame.index.is_unique:
+        raise ValueError("Expected one station and unique hourly timestamps")
+    frame = frame[FEATURES].astype(float).sort_index()
+    frame = frame.replace([np.inf, -np.inf], np.nan)
+    frame.loc[frame.base_pm25 < 0, "base_pm25"] = np.nan
+    # Shift timestamps, not rows. Missing observations must not change the horizon.
+    frame["target"] = frame.base_pm25.shift(freq="-12h")
+    return frame.dropna()
 
-    # Generate synthetic training observations (grounded in realistic meteorological physics)
-    np.random.seed(42)
-    n_samples = 2500
 
-    # Features:
-    # 0: base_pm25 (20 to 350 ug/m3)
-    # 1: temperature (10 to 42 C)
-    # 2: humidity (20 to 95%)
-    # 3: wind_speed (1 to 25 km/h)
-    # 4: wind_direction (0 to 360 deg)
-    # 5: report_count (0 to 15 citizen sightings)
-    # 6: satellite_aod (0.2 to 1.5)
+def split(frame):
+    cutoff = frame.index[int(len(frame)*0.8)]
+    return frame[frame.index + pd.Timedelta(hours=12) < cutoff], frame[frame.index >= cutoff]
 
-    base_pm25 = np.random.uniform(20, 350, n_samples)
-    temp = np.random.uniform(10, 42, n_samples)
-    humidity = np.random.uniform(20, 95, n_samples)
-    wind_spd = np.random.uniform(1, 25, n_samples)
-    wind_dir = np.random.uniform(0, 360, n_samples)
-    report_count = np.random.poisson(3, n_samples)
-    satellite_aod = np.random.uniform(0.2, 1.5, n_samples)
 
-    # Physics-grounded target: AQI Spike multiplier over 12h horizon
-    stagnation = np.maximum(0.1, (20.0 - np.minimum(wind_spd, 20.0)) / 20.0)
-    inversion_hum = np.maximum(0.0, (humidity - 45.0) / 55.0)
-    citizen_spike = np.minimum(1.5, report_count * 0.12)
-    aod_impact = satellite_aod * 0.25
+def metrics(actual, predicted):
+    residual = np.asarray(actual) - np.asarray(predicted)
+    return {"mae": float(np.mean(abs(residual))),
+            "rmse": float(np.sqrt(np.mean(residual**2)))}
 
-    target_aqi_multiplier = 1.0 + (0.45 * stagnation + 0.35 * citizen_spike + 0.25 * inversion_hum + 0.15 * aod_impact)
-    target_aqi_12h = (base_pm25 * 2.1) * target_aqi_multiplier + np.random.normal(0, 5.0, n_samples)
 
-    X = pd.DataFrame({
-        "base_pm25": base_pm25,
-        "temperature": temp,
-        "humidity": humidity,
-        "wind_speed": wind_spd,
-        "wind_direction": wind_dir,
-        "report_count": report_count,
-        "satellite_aod": satellite_aod
-    })
-    y = target_aqi_12h
+def ridge(train, test, penalty=1.0):
+    # Center features and response to leave the intercept unpenalized.
+    x = train[FEATURES].to_numpy()
+    mean = x.mean(axis=0)
+    scale = x.std(axis=0)
+    scale[scale == 0] = 1
+    z = (x - mean) / scale
+    y = train.target.to_numpy()
+    beta = np.linalg.solve(z.T @ z + penalty*np.eye(z.shape[1]), z.T @ (y-y.mean()))
+    return y.mean() + ((test[FEATURES].to_numpy()-mean)/scale) @ beta
 
-    try:
-        import xgboost as xgb
-        model = xgb.XGBRegressor(
-            n_estimators=100,
-            max_depth=5,
-            learning_rate=0.08,
-            subsample=0.85,
-            colsample_bytree=0.85,
-            random_state=42
-        )
-        model.fit(X, y)
-        model.save_model(str(model_output_path))
-        print(f"[OK] Successfully trained and saved XGBoost model to {model_output_path}")
-        
-        # Print feature importances
-        importance = model.feature_importances_
-        print("\nModel Feature Importances:")
-        for name, imp in zip(X.columns, importance):
-            print(f"  - {name:20s}: {imp:.4f}")
-            
-    except Exception as e:
-        print(f"Warning: XGBoost training encountered {e}. Model fallback will operate seamlessly.")
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("csv", type=Path)
+    parser.add_argument("--source", required=True, help="Public station and dataset identifier")
+    parser.add_argument("--runs", type=Path, default=Path("runs"))
+    args = parser.parse_args()
+    start = time.monotonic()
+    raw = pd.read_csv(args.csv)
+    data = prepare(raw)
+    if len(data) < 500:
+        raise ValueError("Need at least 500 complete forecast pairs")
+    train, test = split(data)
+    if len(train) < 250:
+        raise ValueError("Insufficient training history after embargo")
+    params = dict(n_estimators=120, max_depth=4, learning_rate=0.05, random_state=42, n_jobs=2)
+    model = xgb.XGBRegressor(**params).fit(train[FEATURES], train.target)
+    model.get_booster().set_attr(target="observed_pm25_12h")
+    results = {name: metrics(test.target, pred) for name, pred in {
+        "persistence": test.base_pm25, "ridge": ridge(train, test),
+        "xgboost": model.predict(test[FEATURES])}.items()}
+    run = args.runs / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    run.mkdir(parents=True)
+    model.save_model(run / "model.json")
+    report = dict(source=args.source, sha256=hashlib.sha256(args.csv.read_bytes()).hexdigest(),
+                  python=platform.python_version(), numpy=np.__version__, pandas=pd.__version__,
+                  xgboost=xgb.__version__, params=params, features=FEATURES, horizon_hours=12,
+                  raw_count=len(raw), train_count=len(train), test_count=len(test),
+                  last_train=str(train.index.max()), first_test=str(test.index.min()),
+                  seconds=time.monotonic()-start, scores=results)
+    output = json.dumps(report, indent=2, allow_nan=False)
+    (run / "metrics.json").write_text(output)
+    print(output)
+
 
 if __name__ == "__main__":
-    train_and_export_model()
+    main()

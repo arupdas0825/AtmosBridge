@@ -97,7 +97,7 @@ Major cities and border regions across the BRICS nations — India, Brazil, Russ
 
 Full design rationale lives in [`docs/architecture.md`](./docs/architecture.md) and [`docs/design.md`](./docs/design.md).
 
-> **Note:** `scripts/train_model.py` also exports an XGBoost regressor to `backend/models/spike_predictor.json` as an exploratory/benchmark artifact. The live prediction endpoint currently serves the physics-grounded model described above, not this trained file — see [Known Limitations](#️-known-limitations--truthfulness).
+
 
 ---
 
@@ -115,10 +115,10 @@ pip install -r requirements.txt
 # Seed synthetic/historical datasets
 python ../scripts/seed_data.py
 
-# Optional: train the exploratory XGBoost model (not used by the live API — see note above)
+
 # Requires extra packages not in requirements.txt:
 pip install numpy pandas scikit-learn xgboost
-python ../scripts/train_model.py
+
 
 uvicorn main:app --reload --port 8000
 ```
@@ -199,8 +199,8 @@ Human-in-the-loop oversight is mandatory: authorities review and manually acknow
 - Sensor grid density is simulated to be realistic, not sourced from a live third-party network.
 - Cross-border pollution intelligence uses one seeded demo scenario rather than live inter-country data sharing.
 - Authority roles are demo-based and not tied to real municipal identity systems.
-- `scripts/train_model.py` exports an XGBoost model that is **not currently loaded by the live `/api/predict` endpoint** — the API serves the physics-grounded predictor instead. Treat the trained model as an exploratory artifact until it's wired in.
-- Running `scripts/train_model.py` requires `numpy`, `pandas`, `scikit-learn`, and `xgboost`, which are **not listed in `requirements.txt`** — install them separately (see Quickstart).
+
+
 
 Full details on project scope & limitations: [`docs/limitations.md`](./docs/limitations.md). Final submission checklist: [`docs/HACK2SKILL-SUBMISSION-CHECKLIST.md`](./docs/HACK2SKILL-SUBMISSION-CHECKLIST.md).
 
@@ -223,7 +223,7 @@ AtmosBridge/
   backend/              FastAPI application (routers/ services/ models/ data/)
   frontend/             React + Vite SPA (pure JS/JSX, Tailwind CSS, Recharts)
   screenshots/          Reserved locally — full screenshot catalog lives on the project Wiki
-  scripts/              seed_data.py  train_model.py  security_check.py  pre_commit_check.py
+
   tests/                test_all_endpoints.py  test_e2e_flow.py
   docs/                 prd.md  architecture.md  design.md  api.md  data-sources.md
                         limitations.md  responsible-ai.md  pitch-deck.md  demo-script.md
@@ -260,3 +260,23 @@ B.Tech CSE (AI/ML), Brainware University, Kolkata
 <img width="100%" src="https://capsule-render.vercel.app/api?type=waving&color=0:1C7293,100:0A4247&height=110&section=footer&animation=fadeIn" alt="footer banner"/>
 
 </div>
+
+## Observed-data experiment
+
+Run from the repository root in a fresh Python environment.
+
+```sh
+python -m pip install numpy pandas xgboost matplotlib jupyter
+python scripts/get_observations.py
+python scripts/train_model.py observations.csv --source UCI-381-Beijing
+```
+
+[Beijing PM2.5 Data, UCI](https://doi.org/10.24432/C5JS49) provides hourly
+observations. See forecast.ipynb for preprocessing and analysis. Each run
+stores versions, parameters, dataset hash, split boundaries, MAE and RMSE
+in µg/m³ alongside the model. The 12-hour gap prevents future target leakage.
+The API defaults to its existing heuristic. Do not deploy Beijing weights in
+another city. After local validation with the same columns (year, month, day,
+hour, TEMP in Celsius, pm2.5 in µg/m³), copy the reviewed model.json to
+backend/models/spike_predictor.json and install pandas and xgboost. The API
+maps PM2.5 to a risk proxy. Its 6h and 24h estimates and AQI are unvalidated.
