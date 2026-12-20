@@ -266,7 +266,7 @@ B.Tech CSE (AI/ML), Brainware University, Kolkata
 Run from the repository root in a fresh Python environment.
 
 ```sh
-python -m pip install numpy pandas xgboost matplotlib jupyter
+python -m pip install numpy pandas xgboost scikit-learn matplotlib jupyter
 python scripts/get_observations.py
 python scripts/train_model.py observations.csv --source UCI-381-Beijing
 ```
